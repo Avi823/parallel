@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <!-- mobile stuff -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Parallel.ai</title>
+    <!-- css lives over there -->
+    <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+    <h1>Parallel AI Team!</h1>
+
+    <!-- prompt goes here -->
+    <textarea id="promptInput" placeholder="Describe what to build, include function names, and give examples..."></textarea>
+    <br />
+    <button id="runButton" type="button">Run Team!</button>
+
+    <!-- cards pop in here -->
+    <div id="cardsGrid" class="grid"></div>
+
+    <!-- event log -->
+    <div class="log-box">
+        <strong>Event Log</strong>
+        <div id="logList"></div>
+    </div>
+
+    <script>
+        // same order as python or things get weird
+        const SECTIONS = ["code", "tests", "verity", "fixer", "docs", "security"];
+
+        const cardsGrid = document.getElementById("cardsGrid");
+        const runButton = document.getElementById("runButton");
+        const promptInput = document.getElementById("promptInput");
+        const logList = document.getElementById("logList");
+
+        // keep track of current stream so we don't stack em
+        let activeStream = null;
+
+        // make empty cards first
+        function renderInitialCards() {
+            cardsGrid.innerHTML = "";
+            for (const name of SECTIONS) {
+                const card = document.createElement("div");
+                card.className = "card";
+                card.innerHTML = `
+                    <div class="card-top">
+                        <strong>${name}</strong>
+                        <span id="status-${name}" class="badge">pending</span>
+                    </div>
+                    <pre id="content-${name}">Waiting...</pre>
+                `;
+                cardsGrid.appendChild(card);
+            }
+        }
+
+        // update ui with whatever the server just sent
+        function applySnapshot(snapshot) {
+            for (const name of SECTIONS) {
+                const statusEl = document.getElementById(`status-${name}`);
+                const contentEl = document.getElementById(`content-${name}`);
+
+                const nextStatus = snapshot.status?.[name] ?? "pending";
+                statusEl.textContent = nextStatus;
+                statusEl.dataset.status = nextStatus;
+
+                // don't wipe existing text with empty strings (like when verity gets reset for fixer)
+                const nextContent = snapshot.sections?.[name];
+                if (nextContent) {
+                    contentEl.textContent = nextContent;
+                }
+            }
+
+            // redraw log from scratch so order stays exact
+            logList.innerHTML = "";
+            for (const entry of snapshot.log ?? []) {
+                const line = document.createElement("div");
+                line.textContent = `- ${entry}`;
+                logList.appendChild(line);
+            }
+        }
+
+        // start job + listen for live updates
+        async function startRun() {
+            const prompt = promptInput.value.trim();
+            if (!prompt) return;
+
+            // kill old stream if still open
+            if (activeStream) {
+                activeStream.close();
+                activeStream = null;
+            }
+
+            renderInitialCards();
+            logList.innerHTML = "";
+            runButton.disabled = true;
+
+            try {
+                // kick off background board on the server and grab a job_id
+                const res = await fetch("/start", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ prompt })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.job_id) {
+                    throw new Error(data.error || "Could not start job");
+                }
+
+                // sse stream for live board updates
+                activeStream = new EventSource(`/stream/${data.job_id}`);
+                activeStream.onmessage = (event) => {
+                    const snapshot = JSON.parse(event.data);
+                    applySnapshot(snapshot);
+
+                    // done, close stream and let user run again
+                    if (snapshot.done) {
+                        activeStream.close();
+                        activeStream = null;
+                        runButton.disabled = false;
+                    }
+                };
+
+                // unstick button if stream dies
+                activeStream.onerror = () => {
+                    if (activeStream) {
+                        activeStream.close();
+                        activeStream = null;
+                    }
+                    runButton.disabled = false;
+                };
+            } catch (err) {
+                logList.innerHTML = `<div>Error: ${err.message}</div>`;
+                runButton.disabled = false;
+            }
+        }
+
+        // init
+        renderInitialCards();
+        runButton.addEventListener("click", startRun);
+    </script>
+</body>
+</html>

@@ -1,0 +1,121 @@
+/*cream colored base*/
+body{
+    font-family: system-ui, -apple-system, sans-serif;
+    max-width: 1100px;
+    margin: 2rem auto;
+    padding: 0 1.25rem;
+    background: #faf2e1;
+    color: #231f1b;
+    line-height: 1.5;
+    cursor:crosshair;
+}
+
+h1{
+    margin-bottom: 1rem;
+    font-size: 1.75rem;
+    letter-spacing: -0.02em;
+    color: #1c1917;
+}
+
+/* clean cream colored prompt box as well */
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 88px;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid #dfd7c8;
+  background: #fffdf9;
+  color: #231f1b;
+  font-family: inherit;
+  font-size: 0.95rem;
+}
+textarea:focus{
+    outline: none;
+    border-color: #8c6d46;
+}
+button{
+    margin-top: 0.75rem;
+    padding: 0.65rem 1.25rem;
+    border: 0;
+    border-radius: 9px;
+    background: #3b5249;
+    color: #fffdf9;
+    font-weight: 600;
+    cursor:pointer; 
+}
+button:hover:not(:disabled){
+    background: #2f423b;
+}
+button:disabled{
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/*auto-fit cards so they wrap better and cleanly*/
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+.card{
+    background: #fffdf9;
+    border: 1px solid #e6dfd3;
+    border-radius: 12px;
+    padding: 1rem 1.1rem;
+}
+
+.card-top{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.65rem;
+}
+.badge{
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.22rem 0.6rem;
+    border-radius: 999px;
+    background: #efe9dc;
+    color: #5c5346;
+    font-weight: 600;
+}
+
+.badge[data-status="completed"]{
+    background: #f8e1de;
+    color: #8f241c;
+}
+
+pre{
+    margin: 0;
+    padding: 0.8rem;
+    border-radius: 8px;
+    border: 1px solid #ece5d8;
+    background: #f3eee3;
+    color: #231f1b;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 280px;
+    overflow: auto;
+    font-size: 0.84rem;
+}
+
+.log-box{
+    margin-top: 1.5rem;
+    background: #fffdf9;
+    border: 1px solid #e6dfd3;
+    border-radius: 12px;
+    padding: 1rem 1.1rem;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.84rem;
+    color: #3a342e;
+}
+
+#logList {
+  margin-top: 0.5rem;
+}
+
+
+

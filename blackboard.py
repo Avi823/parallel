@@ -1,3 +1,4 @@
+import os
 import asyncio
 import importlib.util
 import re
@@ -7,7 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
+
 from openai import AsyncOpenAI
+
+#modelsettings
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+MODEL_TEMPERATURE = 0.2 #CONSISTENCY PLEASE 😭
 
 client = AsyncOpenAI(base_url="http://localhost:11434/v1", api_key="ollama") #my local Ollama server so no api key needed
 
@@ -19,10 +25,10 @@ MAX_PARALLEL_CALLS = 1
 limiter = asyncio.Semaphore(MAX_PARALLEL_CALLS)
 
 #if a reply gets cut off we try again with more room. these are the max_tokens we try in order, and the last one is the most we will ever allow
-TOKEN_LIMITS = [500, 1000, 2000]
+TOKEN_LIMITS = [2000, 4000, 8000]
 
 #give up on a single model call after this many seconds so one stuck model cant freeze the whole run
-LLM_TIMEOUT = 180
+LLM_TIMEOUT = 300
 
 #how many times the fixer is allowed to rewrite things before it gives up
 MAX_FIX_ATTEMPTS = 3
@@ -109,6 +115,12 @@ class Blackboard:
             await self._cond.wait_for(predicate)
 
 
+    async def wait_for_update(self, last_log_len: int) -> None:
+        """Sleep until a new event is added to the log or the board finishes"""
+        async with self._cond:
+            await self._cond.wait_for(lambda: len(self.log) > last_log_len or self.is_done())
+
+
     def is_done(self) -> bool:
         """Check if every section is finished (completed OR failed)"""
         return all(status in FINAL_STATES for status in self.status.values())#only true if nothing is still pending or in progress
@@ -117,69 +129,142 @@ class Blackboard:
 #configuring models
 
 #needs = sections that must be completed before this worker starts (if one of them fails, this worker fails too)
-#after = sections that must just be FINISHED (completed or failed) before this worker starts, but a failure there doesnt stop it
+#after = sections that must just be done(completed or failed) before this worker starts, but a failure there doesnt stop it
 ROLES = {
-    "code":{
-        "model": "llama3.2:3b",
+    "code": {
+        "model": DEFAULT_MODEL,
         "needs": [],
-        "prompt": "Write a robust Python 3 function parse_duration(s) that handles formats like '2h30m', '45s', '1h', etc., using regular expressions carefully (e.g. using findall or precise groups). Put the final code in a single ```python fenced code block. Do not include tests or example usage. Keep it clean.\n\nTask: {request}"
+        "prompt": (
+            "You are a senior Python software engineer.\n"
+            "Your job is to implement the user's requested task.\n\n"
+            "Requirements:\n"
+            "- Write functional, complete Python 3 code.\n"
+            "- Follow good software engineering practices.\n"
+            "- Handle edge cases and invalid inputs.\n"
+            "- Use clear variable and function names.\n"
+            "- Avoid unnecessary dependencies.\n"
+            "- Do not write tests or documentation.\n"
+            "- Do not leave TODOs or placeholder implementations.\n"
+            "- The whole program is exactly one Python file that runs on its own. Never split it into modules or rely on any other file.\n"
+            "- For games, use pygame unless the request says otherwise. Draw every object with pygame.draw, use pygame.font.Font(None, size) for text, and use no sounds.\n"
+            "- For games, run the game loop inside a main() function and call it under if __name__ == \"__main__\": at the bottom of the file.\n"
+            "- Put the complete implementation in one Python code block.\n\n"
+            "User request:\n{request}"
+        )
     },
-    "tests":{
-        "model": "llama3.2:3b",
+
+
+    "tests": {
+        "model": DEFAULT_MODEL,
         "needs": ["code"],
-        "prompt": "Write a few short unit tests for this Python code using the built-in unittest module. Assume the code is already defined above your tests, so do NOT import it from anywhere and do NOT copy it. Put the tests in a single ```python fenced code block:\n\n{code}"
+        "after": [],
+        "prompt": (
+            "You are a Python software testing engineer.\n"
+            "Write unit tests for the implementation below.\n\n"
+            "Requirements:\n"
+            "- Use Python's built-in unittest module.\n"
+            "- Test normal inputs and expected outputs.\n"
+            "- Test edge cases and invalid inputs.\n"
+            "- Test boundary conditions.\n"
+            "- Test failure handling where appropriate.\n"
+            "- Do not copy or rewrite the original implementation.\n"
+            "- The implementation will be in the same file as your tests, so do not import it.\n"
+            "- Do not expect any files that the implementation does not create itself.\n"
+            "- Do not open windows, run game loops, or wait for input.\n"
+            "- Do not delete tests to make the implementation pass.\n"
+            "- Put all tests in one Python code block.\n\n"
+            "Implementation:\n{code}"
+        )
     },
+
+
     #docs and security wait for the fixer to finish, so they look at the final fixed code instead of the first draft
-    "docs":{
-        "model": "llama3.2:3b",
+    "docs": {
+        "model": DEFAULT_MODEL,
         "needs": ["code"],
         "after": ["fixer"],
         "prompt": "Write brief documentation for this Python code using Google-style docstrings:\n\n{code}"
     },
-    "security":{
-        "model": "llama3.2:3b",
+
+    "security": {
+        "model": DEFAULT_MODEL,
         "needs": ["code"],
         "after": ["fixer"],
         "prompt": "You are a code reviewer. List any bugs, bad input handling, or edge cases in this Python code, in a few short bullet points:\n\n{code}"
     },
+
+
     #the fixer doesnt go through model_worker (it has its own loop below) but its model + prompt live here with the rest
-    "fixer":{
-        "model": "llama3.2:3b",
+    "fixer": {
+        "model": DEFAULT_MODEL,
         "needs": [],
-        "prompt": "The Python code below failed its tests. Fix the problem.\n\nTask: {request}\n\nCode:\n```python\n{code}\n```\n\nTests:\n```python\n{tests}\n```\n\nTest result:\n{report}\n\nReply with the corrected code in a single ```python fenced code block (no tests, no example usage). Only if the TESTS themselves are wrong, also reply with the corrected tests in a second ```python fenced code block." 
+        "prompt": "The Python code below failed its tests. Fix the problem.\n\nTask: {request}\n\nCode:\n```python\n{code}\n```\n\nTests:\n```python\n{tests}\n```\n\nTest result:\n{report}\n\nReply with the corrected code in a single ```python fenced code block (no tests, no example usage). The tests are not allowed to change, so fix the code. In an AssertionError like 'A != B', A is what the code returned and B is what the test expected. No image, sound, font, or other asset files exist, so do not load any."
     },
 }
 
 
 async def ask_model(label: str, model: str, prompt: str) -> str:
     """Ask the model and return its reply. Retries with more room if the reply was cut off, and raises an error if it never works"""
+    last_error = None
     for max_tokens in TOKEN_LIMITS:
-        async with limiter: #only MAX_PARALLEL_CALLS of these can be inside this block at once
-            print(f"[{label}] working...")
-            #wait_for stops the call if the model takes longer than LLM_TIMEOUT seconds
-            response = await asyncio.wait_for(
-                client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=max_tokens,
-                ),
-                timeout=LLM_TIMEOUT,
-            )
-        choice = response.choices[0]
-        #finish_reason is length when the model ran out of tokens in the middle of its answer
-        if choice.finish_reason == "length":
-            print(f"[{label}] reply was cut off at {max_tokens} tokens, trying again with more room")
-            continue
-        text = choice.message.content or ""
-        if not text.strip():
-            raise RuntimeError("the model sent back an empty reply")
-        return text
-    raise RuntimeError(f"reply was still cut off at {TOKEN_LIMITS[-1]} tokens")
+        try:
+            async with limiter: 
+                print(f"[{label}] working with {model}...")
+                response = await asyncio.wait_for(
+                    client.chat.completions.create(
+                        model=model,
+                        messages = [
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are a reliable software engineering AI. "
+                                    "Follow the task instructions precisely. "
+                                    "Never claim that code was tested unless it actually was. "
+                                    "Return complete, usable outputs."
+                                )
+                            },
+                            {
+                                "role": "user",
+                                "content": prompt
+                            }
+                        ],
+                        max_tokens = max_tokens,
+                        temperature = MODEL_TEMPERATURE,
+                    ),
+                    timeout=LLM_TIMEOUT,
+                )
+            choice = response.choices[0]
+            #finish_reason is length when the model ran out of tokens in the middle of its answer
+            if choice.finish_reason == "length":
+                print(f"[{label}] reply was cut off, increasing tokens!")
+                last_error = "reply was cut off"
+                continue
+            result = choice.message.content or ""
+            if not result.strip():
+                raise RuntimeError("the model sent back an empty reply")
+            return result
+        except asyncio.TimeoutError as e:
+            last_error = e
+            print(f"[{label}] time out, retrying.")
+        except Exception as e:
+            if "model" in str(e).lower() and (
+                "not found" in str(e).lower()
+                or "does not exist" in str(e).lower()
+            ):
+                raise RuntimeError(
+                    f"Ollama could not find model '{model}'. Run: ollama pull {model}"
+                ) from e
+            last_error = e
+            print(f"[{label}] request failed: {type(e).__name__}: {e}")
+
+    raise RuntimeError(
+        f"{label} failed after retries: {last_error}"
+    )
 
 
 async def model_worker(board: Blackboard, name: str):
     cfg = ROLES[name]#workers settings
-    needs = cfg["needs"]
+    needs = cfg.get("needs", [])
     after = cfg.get("after", [])#not every worker has an after list so default to empty
 
     #the worker wakes up when it is allowed to start or when it finds out it can never start
@@ -242,6 +327,14 @@ def extract_python_blocks(text: str) -> List[str]:
 def looks_like_tests(body: str) -> bool:
     return "unittest" in body or "def test_" in body or "class Test" in body
 
+#long test output down to the lines that matter (which test failed + what the assert compared) so the model isnt buried
+def summarize_failures(report: str, limit: int = 1500) -> str:
+    keep = []
+    for line in report.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("FAIL:", "ERROR:")) or "Error" in stripped or "assert" in stripped:
+            keep.append(stripped)
+    return ("\n".join(keep) or report)[:limit] #if nothing matched just fall back to the raw report
 
 def count_tests(body: str) -> int:
     return len(re.findall(r"def test_", body))
@@ -250,15 +343,44 @@ def count_tests(body: str) -> int:
 #since models may try to import thingfs from files that dont exist, comment out imports whos module cant be found. this is still safe because the real code gets pasted below the tests anyways
 def strip_missing_imports(code: str) -> str:
     fixed = []
+    skipping = False
     for line in code.splitlines():
+        if skipping:
+            fixed.append(f"# {line}")
+            skipping = ")" not in line
+            continue
         if line.startswith("import ") or line.startswith("from "):
             module_name = line.split()[1].split(".")[0].rstrip(",") #get the first part of the module name (rstrip handles import os, sys)
             #relative imports like from . import x give an empty name, so those count as missing too
             if module_name == "" or importlib.util.find_spec(module_name) is None: #if the module cant be found, comment it out
                 fixed.append(f"# {line}  #commented out because module not found")
+                skipping = "(" in line and ")" not in line
                 continue
         fixed.append(line)
     return "\n".join(fixed)
+
+
+async def check_game_runs(code: str) -> str:
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        Path(tmpdirname, "game.py").write_text(code, encoding="utf-8")
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "game.py",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=tmpdirname,
+            env={**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            return ""
+
+    if proc.returncode == 0:
+        return ""
+    return stdout.decode(errors="replace")
 
 
 async def run_verity(code_text: str, tests_text: str) -> str:
@@ -267,11 +389,14 @@ async def run_verity(code_text: str, tests_text: str) -> str:
     if not code or not tests:
         return "FAIL\nERROR: Could not find code or tests to run."
 
-    #only strip the tests, if the real code imports something missing we WANT that to fail
-    tests = strip_missing_imports(tests)
+    is_game = "pygame" in code
+    if is_game:
+        assets = re.findall(r"""["']([^"'\n]*\.(?:png|jpe?g|gif|bmp|wav|mp3|ogg|ttf|otf))["']""", code, re.IGNORECASE)
+        if assets:
+            return f"FAIL\nERROR: the code uses files that do not exist: {', '.join(assets)}. Draw everything with pygame shapes instead."
 
     #tests go first and the real code goes last. if the tests pasted their own copy of the function the real one overwrites it, and test functions look it up when they run so they use the real one
-    combined = tests + "\n\n" + code + "\n"
+    combined = strip_missing_imports(tests) + "\n\n" + code + "\n"
 
     #use pytest if its installed, otherwise fall back to unittest (the tests prompt asks for unittest anyways)
     if importlib.util.find_spec("pytest") is not None:
@@ -290,7 +415,8 @@ async def run_verity(code_text: str, tests_text: str) -> str:
             stdin=asyncio.subprocess.DEVNULL, #no keyboard input so input() cant hang forever
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, #merge errors into the same output
-            cwd=tmpdirname
+            cwd=tmpdirname,
+            env={**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
         )
         try:
             #give up after 15 seconds so an infinite loop cant freeze everything
@@ -312,6 +438,12 @@ async def run_verity(code_text: str, tests_text: str) -> str:
         verdict = "PASS" #exit code 0 means every test passed
     else:
         verdict = "FAIL"
+
+    if verdict == "PASS" and is_game:
+        error = await check_game_runs(code)
+        if error:
+            verdict = "FAIL"
+            text = error
     return f"{verdict}\n{text}"
 
 
@@ -411,9 +543,10 @@ async def fixer_worker(board: Blackboard):
         #the reply can hold the fixed code, fixed tests, or both. sort the blocks into those two piles
         blocks = extract_python_blocks(reply)
         new_tests = next((b for b in blocks if looks_like_tests(b)), None)
+        new_tests = None #the tests are frozen, if the model sent some anyway we just ignore em
         new_code = next((b for b in blocks if not looks_like_tests(b)), None)
 
-        #guard: new tests must have at least as many test functions as the old ones. otherwise the fixer could fix a failing test by deleting it
+        #new tests must have at least as many test functions as the old ones. otherwise the fixer could fix a failing test by deleting it
         if new_tests and count_tests(new_tests) < count_tests(current_tests):
             board.log.append("fixer: rejected the new tests because they had fewer test functions")
             new_tests = None
@@ -421,7 +554,7 @@ async def fixer_worker(board: Blackboard):
         if not new_code and not new_tests:
             board.log.append("fixer: the reply had nothing usable")
             print("[fixer] the reply had nothing usable")
-            continue # pretend we saw nothing
+            continue # pretend we saw nothing 👀
 
         #put the new versions on the board. we wrap them back in a code fence so it looks the same as the models original replies
         if new_code:
@@ -433,10 +566,7 @@ async def fixer_worker(board: Blackboard):
         await board.reset("verity") # wake verity up to judge us again
 
 
-#entry point for testing
-async def main():
-    board = Blackboard(user_request="Write a Python function parse_duration(s) that turns strings like '2h30m' or '45s' into total seconds.")
-
+async def run_board(board: Blackboard):
     #create a list of model workers with their configurations
     models = [
         model_worker(board, "code"),
@@ -448,6 +578,19 @@ async def main():
     ]
 
     await asyncio.gather(*models) #run all models concurrently
+
+
+#entry point for testing
+async def main():
+    user_request = input("What should the AI team build? (name the function and give a couple of examples)\n ").strip()
+    if not user_request:
+        print("You need to enter a task first.")
+        return
+    board = Blackboard(user_request=user_request)
+    print("\nStarting AI team!")
+    print(f"Task: {user_request}\n")
+
+    await run_board(board)
 
     #print each section normally without annoying banners
     for name, content in board.sections.items():
