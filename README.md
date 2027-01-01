@@ -27,12 +27,10 @@ On Windows (Powershell):
 .venv/Scripts/Activate.ps1
 
 4. Install packages needed:
-pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m uvicorn server:app
 
-Run it:
-uvicorn server:app
-
-After, open http://127.0.0.1:800 and describe what you want build, then click the "Run Team" button.
+On Mac or Linux, use .venv/bin/python instead.
 
 If you want to use the terminal instead, simply:
 
