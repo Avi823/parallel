@@ -3,7 +3,7 @@ Welcome to
 
 # Well...what is it?
 It is a team of AI roles running on a local model. They write code, test it, fix it, document (write comments/explanations) it, and review it, all sharing a blackboard where they take and post info.
-
+**Warning:** Parallel does runs AI-generated code on your computer without a sandbox, so make sure to run it locally ONLY.
 # Requirements to Run:
 -Python 3.10 or newer
 -Ollama
@@ -15,7 +15,7 @@ git clone https://github.com/Avi823/parallel
 cd parallel
 
 2. Download the model (ollama needs to be running for this):
-ollama pull qwen2.5-coder:7b (wait for it to pull, for my computer took ~3-4 min)
+ollama pull qwen2.5-coder:7b
 
 3. Create a virtual environment:
 python -m venv .venv
@@ -27,7 +27,7 @@ On Windows (Powershell):
 .venv/Scripts/Activate.ps1
 
 4. Install packages needed:
-pip install openai fastapi uvicorn pygame pytest
+pip install -r requirements.txt
 
 Run it:
 uvicorn server:app
