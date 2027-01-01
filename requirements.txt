@@ -1,5 +1,5 @@
 openai
 fastapi
 uvicorn
-pygame
+pygame-ce
 pytest
